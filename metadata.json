@@ -1,0 +1,6 @@
+{
+  "name": "Porównywarka harmonogramów MS Project",
+  "description": "Lokalna aplikacja webowa do porównywania plików CSV z MS Project oraz śledzenia historii zmian zadań po identyfikatorze GUID.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

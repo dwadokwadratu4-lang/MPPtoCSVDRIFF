@@ -80,7 +80,7 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
 
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+          <div className="text-sm font-bold uppercase tracking-wide text-slate-900 dark:text-slate-100">
             {label}
           </div>
           <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">

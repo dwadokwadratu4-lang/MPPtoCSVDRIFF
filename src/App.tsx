@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { ArrowLeftRight, Download, Loader2, Moon, Sun } from 'lucide-react';
 import { FileDropZone } from './components/FileDropZone';
 import {
   FilterState,
+  StatusFilterValue,
   SummaryAndFilters,
 } from './components/SummaryAndFilters';
 import {
@@ -14,13 +16,17 @@ import { TaskDetailDrawer } from './components/TaskDetailDrawer';
 import { GuidHistoryView, UploadProgressState } from './components/GuidHistoryView';
 import { PlanDiffLogo } from './components/PlanDiffLogo';
 import {
+  CompareMatchMode,
   ComparisonSummary,
   DiffStatus,
   ParsedScheduleFile,
   TaskDiffRow,
 } from './types/schedule';
 import {
+  buildReportBaseFilename,
   exportDiffsToCsv,
+  extractWbsBranchOptions,
+  matchesWbsSubtree,
   naturalCompareWbs,
   parseNumericValue,
   parseScheduleDate,
@@ -40,6 +46,16 @@ const STATUS_SORT_ORDER: Record<DiffStatus, number> = {
   REMOVED: 3,
   GUID_ONLY: 4,
   UNCHANGED: 5,
+};
+
+const STATUS_FILTER_LABELS: Record<StatusFilterValue, string> = {
+  ALL: 'Wszystkie',
+  REAL_CHANGES: 'Realne zmiany',
+  CHANGED: 'Zmienione',
+  GUID_ONLY: 'Zmiana samego GUID',
+  ADDED: 'Dodane',
+  REMOVED: 'Usunięte',
+  UNCHANGED: 'Bez zmian',
 };
 
 export default function App() {
@@ -78,16 +94,19 @@ export default function App() {
   const [loadingA, setLoadingA] = useState(false);
   const [loadingB, setLoadingB] = useState(false);
 
+  const [compareMatchMode, setCompareMatchMode] = useState<CompareMatchMode>('smart');
   const [comparison, setComparison] = useState<{
     rows: TaskDiffRow[];
     summary: ComparisonSummary;
   } | null>(null);
   const [isComparing, setIsComparing] = useState(false);
+  const [isPrintingCompare, setIsPrintingCompare] = useState(false);
   const compareSeqRef = useRef(0);
 
   const [filters, setFilters] = useState<FilterState>({
     status: 'ALL',
     search: '',
+    wbsSubtree: '',
     onlyWorkingTasks: false,
     onlyMilestones: false,
     onlyCritical: false,
@@ -103,7 +122,7 @@ export default function App() {
   const [historySelectedGuid, setHistorySelectedGuid] = useState<string>('');
   const [uploadProgress, setUploadProgress] = useState<UploadProgressState | null>(null);
 
-  // Run comparison in Web Worker whenever fileA or fileB changes
+  // Run comparison in Web Worker whenever fileA, fileB or compareMatchMode changes
   useEffect(() => {
     const seq = ++compareSeqRef.current;
     if (!fileA || !fileB) {
@@ -113,7 +132,7 @@ export default function App() {
     }
 
     setIsComparing(true);
-    compareSchedulesInWorker(fileA, fileB)
+    compareSchedulesInWorker(fileA, fileB, compareMatchMode)
       .then((res) => {
         if (compareSeqRef.current !== seq) return;
         setComparison(res);
@@ -131,7 +150,7 @@ export default function App() {
           setIsComparing(false);
         }
       });
-  }, [fileA, fileB]);
+  }, [fileA, fileB, compareMatchMode]);
 
   const handleLoadFileA = async (file: File) => {
     setLoadingA(true);
@@ -177,16 +196,27 @@ export default function App() {
     setSelectedRowKey(null);
   };
 
+  const wbsBranchOptions = useMemo(() => {
+    return extractWbsBranchOptions([fileA, fileB]);
+  }, [fileA, fileB]);
+
   const filteredAndSortedRows = useMemo<TaskDiffRow[]>(() => {
     if (!comparison) return [];
 
     const q = filters.search.trim().toLowerCase();
+    const wbsPrefix = filters.wbsSubtree.trim();
 
     const filtered = comparison.rows.filter((row) => {
       if (filters.status === 'REAL_CHANGES') {
         if (row.status === 'UNCHANGED' || row.status === 'GUID_ONLY') return false;
       } else if (filters.status !== 'ALL') {
         if (row.status !== filters.status) return false;
+      }
+
+      if (wbsPrefix) {
+        const matchA = row.taskA ? matchesWbsSubtree(row.taskA.wbs, wbsPrefix) : false;
+        const matchB = row.taskB ? matchesWbsSubtree(row.taskB.wbs, wbsPrefix) : false;
+        if (!matchA && !matchB) return false;
       }
 
       if (filters.onlyWorkingTasks && row.isSummary) return false;
@@ -202,6 +232,8 @@ export default function App() {
           row.guidA ?? '',
           row.guidB ?? '',
           row.displayUniqueId,
+          row.uniqueIdA ?? '',
+          row.uniqueIdB ?? '',
           row.taskA?.name ?? '',
           row.taskA?.wbs ?? '',
         ];
@@ -238,6 +270,15 @@ export default function App() {
           cmp = da - db;
           break;
         }
+        case 'duration': {
+          const da = a.durationDeltaDays ?? 0;
+          const db = b.durationDeltaDays ?? 0;
+          cmp = da - db;
+          if (cmp === 0) {
+            cmp = (a.durationB || a.durationA).localeCompare(b.durationB || b.durationA, 'pl');
+          }
+          break;
+        }
         case 'percent': {
           const pa =
             parseNumericValue(a.taskB?.percent_complete || a.taskA?.percent_complete || '') ?? -1;
@@ -268,6 +309,90 @@ export default function App() {
       return cmp * dir;
     });
   }, [comparison, filters, sortColumn, sortDirection]);
+
+  const filteredReportStats = useMemo(() => {
+    let changed = 0;
+    let guidOnly = 0;
+    let added = 0;
+    let removed = 0;
+    let unchanged = 0;
+    let critical = 0;
+    let guidChanges = 0;
+    let uniqueIdChanges = 0;
+
+    for (const r of filteredAndSortedRows) {
+      if (r.status === 'CHANGED') changed++;
+      else if (r.status === 'GUID_ONLY') guidOnly++;
+      else if (r.status === 'ADDED') added++;
+      else if (r.status === 'REMOVED') removed++;
+      else unchanged++;
+
+      if (r.isCriticalEffective) critical++;
+      if (r.guidChanged) guidChanges++;
+      if (r.uniqueIdChanged) uniqueIdChanges++;
+    }
+
+    return {
+      total: filteredAndSortedRows.length,
+      changed,
+      guidOnly,
+      added,
+      removed,
+      unchanged,
+      critical,
+      guidChanges,
+      uniqueIdChanges,
+    };
+  }, [filteredAndSortedRows]);
+
+  const activeFilterSummary = useMemo(() => {
+    const parts: string[] = [];
+    if (filters.wbsSubtree.trim()) {
+      parts.push(`Poddrzewo WBS: ${filters.wbsSubtree.trim()}`);
+    }
+    if (filters.status !== 'ALL') {
+      parts.push(`Status: ${STATUS_FILTER_LABELS[filters.status]}`);
+    }
+    if (filters.search.trim()) {
+      parts.push(`Szukaj: "${filters.search.trim()}"`);
+    }
+    if (filters.onlyWorkingTasks) parts.push('Tylko zadania robocze');
+    if (filters.onlyMilestones) parts.push('Tylko kamienie milowe');
+    if (filters.onlyCritical) parts.push('Ścieżka krytyczna');
+    if (filters.onlyDateChanges) parts.push('Tylko zmiany dat');
+    return parts.length > 0 ? parts.join(' · ') : 'Brak filtrów (pełny zakres)';
+  }, [filters]);
+
+  const handleExportCompareCsv = () => {
+    if (filteredAndSortedRows.length === 0) return;
+    const filename = `${buildReportBaseFilename(fileA, fileB)}.csv`;
+    exportDiffsToCsv(filteredAndSortedRows, filename);
+  };
+
+  const handleExportComparePdf = () => {
+    if (filteredAndSortedRows.length === 0) return;
+    const prevTitle = document.title;
+    const reportName = buildReportBaseFilename(fileA, fileB);
+
+    flushSync(() => {
+      setIsPrintingCompare(true);
+    });
+    document.title = reportName;
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const cleanup = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      document.title = prevTitle;
+      setIsPrintingCompare(false);
+      window.removeEventListener('afterprint', cleanup);
+    };
+    window.addEventListener('afterprint', cleanup);
+    timer = setTimeout(cleanup, 30000);
+    window.print();
+  };
 
   const handleSort = (col: SortColumn) => {
     if (sortColumn === col) {
@@ -363,12 +488,17 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 print:block print:min-h-0 print:bg-white print:text-slate-900">
       {/* Top Bar */}
       <header className="print:hidden sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-xs dark:border-slate-800 dark:bg-slate-900/95">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4 sm:gap-8">
-          <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
-            <PlanDiffLogo className="w-8 h-8 shrink-0" />
-            <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-white">
-              PlanDiff CSV
-            </span>
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 sm:gap-8">
+          <div className="flex items-center gap-3 whitespace-nowrap shrink-0">
+            <PlanDiffLogo className="w-9 h-9 shrink-0" />
+            <div className="flex flex-col">
+              <span className="text-xl sm:text-2xl font-bold tracking-tight text-red-600 dark:text-red-500 leading-none">
+                PlanDiff CSV
+              </span>
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 mt-1 leading-none">
+                CREATED BY A.WIERZBICKI/2026
+              </span>
+            </div>
           </div>
 
           <nav
@@ -378,7 +508,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setMode('compare')}
-              className={`py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`py-5 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 mode === 'compare'
                   ? 'border-blue-600 text-slate-900 dark:border-blue-400 dark:text-white'
                   : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
@@ -389,7 +519,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setMode('history')}
-              className={`py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`py-5 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 mode === 'history'
                   ? 'border-blue-600 text-slate-900 dark:border-blue-400 dark:text-white'
                   : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
@@ -404,7 +534,7 @@ export default function App() {
               type="button"
               onClick={downloadBasMacroFile}
               title="Pobierz moduł VBA Eksport_MPP_do_CSV.bas do MS Project"
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
               <span>Pobierz .BAS</span>
@@ -436,8 +566,8 @@ export default function App() {
       <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-6 space-y-6 print:max-w-none print:px-0 print:py-0">
         {mode === 'compare' ? (
           <>
-            {/* File Upload Area */}
-            <section aria-label="Wybór plików CSV">
+            {/* File Upload Area (hidden on print) */}
+            <section className="no-print" aria-label="Wybór plików CSV">
               <div className="flex items-center justify-between gap-4 mb-3">
                 <div>
                   <h1 className="text-xl font-semibold text-slate-900 dark:text-white tracking-tight">
@@ -462,7 +592,7 @@ export default function App() {
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
                 <FileDropZone
-                  label="Plik A (starszy / baza)"
+                  label="PLIK A (STARSZY / BAZA)"
                   roleDescription="Harmonogram bazowy lub poprzednia rewizja"
                   file={fileA}
                   error={errorA}
@@ -475,7 +605,7 @@ export default function App() {
                   }}
                 />
                 <FileDropZone
-                  label="Plik B (nowszy / aktualny)"
+                  label="PLIK B (NOWSZY / AKTUALNY)"
                   roleDescription="Aktualny harmonogram do porównania względem A"
                   file={fileB}
                   error={errorB}
@@ -492,7 +622,7 @@ export default function App() {
 
             {/* Results, Progress, or Empty Guidance */}
             {isComparing ? (
-              <section className="rounded-xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-slate-900 space-y-2">
+              <section className="no-print rounded-xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-slate-900 space-y-2">
                 <Loader2 className="w-6 h-6 animate-spin text-blue-600 dark:text-blue-400 mx-auto" />
                 <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
                   Porównywanie harmonogramów w tle…
@@ -500,15 +630,84 @@ export default function App() {
               </section>
             ) : comparison && fileA && fileB ? (
               <>
+                {/* Print-Only Formal Compare Report Header */}
+                <section className="hidden print-only border-b border-slate-300 pb-2.5 mb-3">
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="space-y-1">
+                      <h1 className="text-base font-bold text-slate-900">
+                        PlanDiff CSV — Raport porównania harmonogramów A vs B
+                      </h1>
+                      <div className="text-[10px] text-slate-700 font-mono flex flex-wrap gap-x-4 gap-y-0.5">
+                        <span>
+                          <strong>Plik A:</strong> {fileA.sourceFileName} ({fileA.sourceFileModified})
+                        </span>
+                        <span>
+                          <strong>Plik B:</strong> {fileB.sourceFileName} ({fileB.sourceFileModified})
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-slate-700 flex flex-wrap gap-x-3 gap-y-0.5">
+                        <span>
+                          <strong>Aktywne filtry:</strong> {activeFilterSummary}
+                        </span>
+                        <span>
+                          · <strong>Tryb dopasowania:</strong>{' '}
+                          {compareMatchMode === 'smart'
+                            ? 'GUID + Klucz logiczny (WBS + nazwa)'
+                            : 'Tylko GUID'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="text-right text-[9.5px] text-slate-600 font-mono shrink-0">
+                      <div>Wygenerowano: {new Date().toISOString().slice(0, 19).replace('T', ' ')}</div>
+                      <div className="font-semibold text-slate-900">Wykonał Artur Wierzbicki</div>
+                    </div>
+                  </div>
+
+                  {/* Filtered Set Numerical Summary */}
+                  <div className="mt-2 pt-1.5 border-t border-slate-200 flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] font-mono tabular-nums text-slate-800">
+                    <span>
+                      Pozycje w raporcie: <strong>{filteredReportStats.total}</strong>
+                    </span>
+                    <span>
+                      Zmienione: <strong>{filteredReportStats.changed}</strong>
+                    </span>
+                    <span>
+                      Zmiana GUID: <strong>{filteredReportStats.guidOnly}</strong>
+                    </span>
+                    <span>
+                      Dodane: <strong>{filteredReportStats.added}</strong>
+                    </span>
+                    <span>
+                      Usunięte: <strong>{filteredReportStats.removed}</strong>
+                    </span>
+                    <span>
+                      Bez zmian: <strong>{filteredReportStats.unchanged}</strong>
+                    </span>
+                    <span>
+                      Krytyczne: <strong>{filteredReportStats.critical}</strong>
+                    </span>
+                    {filteredReportStats.uniqueIdChanges > 0 && (
+                      <span>
+                        Zmiany Unique ID: <strong>{filteredReportStats.uniqueIdChanges}</strong>
+                      </span>
+                    )}
+                  </div>
+                </section>
+
                 <SummaryAndFilters
                   fileA={fileA}
                   fileB={fileB}
                   summary={comparison.summary}
+                  wbsBranchOptions={wbsBranchOptions}
+                  matchMode={compareMatchMode}
+                  onMatchModeChange={setCompareMatchMode}
                   filteredCount={filteredAndSortedRows.length}
                   totalCount={comparison.rows.length}
                   filters={filters}
                   onFiltersChange={setFilters}
-                  onExportCsv={() => exportDiffsToCsv(filteredAndSortedRows)}
+                  onExportCsv={handleExportCompareCsv}
+                  onExportPdf={handleExportComparePdf}
                 />
 
                 <DiffResultsTable
@@ -516,6 +715,7 @@ export default function App() {
                   selectedRowKey={selectedRowKey}
                   sortColumn={sortColumn}
                   sortDirection={sortDirection}
+                  forceAllRows={isPrintingCompare}
                   onSort={handleSort}
                   onSelectRow={(row) => setSelectedRowKey(row.rowKey)}
                 />
@@ -566,7 +766,9 @@ export default function App() {
       {/* Clean Footer with Author Signature (visible on screen and in PDF/print) */}
       <footer className="print-footer border-t border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/40">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 print:px-0 print:py-0 print:text-slate-700">
-          <span>PlanDiff CSV · Lokalna porównywarka i analiza trendów MS Project</span>
+          <span>
+            PlanDiff CSV · Lokalna porównywarka i analiza trendów MS Project | Uwaga: Strona nie jest profesjonalnym narzędziem analitycznym.
+          </span>
           <span className="font-medium text-slate-700 dark:text-slate-300 print:text-slate-900">
             Wykonał Artur Wierzbicki
           </span>

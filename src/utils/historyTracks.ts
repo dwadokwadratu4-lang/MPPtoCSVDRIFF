@@ -1,6 +1,7 @@
 import { ParsedScheduleFile, ScheduleTask } from '../types/schedule';
 import {
   areFieldValuesEqual,
+  computeDurationInfoFromParsed,
   computeNameSimilarity,
   naturalCompareWbs,
   normalizeLogicalText,
@@ -30,6 +31,8 @@ export interface HistoryRevisionEntry {
   previousTask: ScheduleTask | null;
   guidChangedFromPrev: boolean;
   prevGuid: string | null;
+  uniqueIdChangedFromPrev: boolean;
+  prevUniqueId: string | null;
   isFirstAppearance: boolean;
   changedFields: HistoryTrackedField[];
   nameChanged: boolean;
@@ -58,6 +61,7 @@ export interface TaskHistoryTrack {
   isMilestone: boolean;
   appearances: number;
   guidChangesCount: number;
+  uniqueIdChangesCount: number;
   entries: HistoryRevisionEntry[];
   overallStartDeltaDays: number | null;
   overallFinishDeltaDays: number | null;
@@ -107,51 +111,6 @@ function createDateCache() {
   };
 }
 
-export function computeDurationInfoFromParsed(
-  startMs: number | null,
-  startCalDay: number | null,
-  finishMs: number | null,
-  finishCalDay: number | null,
-  isMilestone: boolean
-): { durationHours: number | null; durationDaysApprox: number | null; label: string } {
-  if (startMs === null || finishMs === null) {
-    return {
-      durationHours: null,
-      durationDaysApprox: null,
-      label: isMilestone ? '0 d (kamień milowy)' : '—',
-    };
-  }
-
-  const diffMs = Math.max(0, finishMs - startMs);
-  if (diffMs === 0 || isMilestone) {
-    return {
-      durationHours: 0,
-      durationDaysApprox: 0,
-      label: isMilestone ? '0 d (kamień milowy)' : '0 h',
-    };
-  }
-
-  const totalHours = Math.round((diffMs / 3600000) * 10) / 10;
-  const calDays =
-    startCalDay !== null && finishCalDay !== null ? finishCalDay - startCalDay : null;
-  const inclusiveDays =
-    calDays !== null && calDays >= 0 ? calDays + 1 : Math.max(1, Math.ceil(totalHours / 24));
-
-  if (totalHours < 24) {
-    return {
-      durationHours: totalHours,
-      durationDaysApprox: inclusiveDays,
-      label: `${totalHours} godz.`,
-    };
-  }
-
-  return {
-    durationHours: totalHours,
-    durationDaysApprox: inclusiveDays,
-    label: `${inclusiveDays} d kal.`,
-  };
-}
-
 export function computeDurationInfo(
   startStr: string,
   finishStr: string,
@@ -167,6 +126,8 @@ interface RawTrack {
   trackKey: string;
   knownGuids: Set<string>;
   lastGuid: string;
+  knownUniqueIds: Set<string>;
+  lastUniqueId: string;
   lastLogicalKey: string;
   lastNormWbs: string;
   lastNormName: string;
@@ -204,6 +165,7 @@ export function buildHistoryTracks(
   // O(1) lookup indexes updated incrementally
   const idxByLogicalKey = new Map<string, number[]>();
   const idxByGuid = new Map<string, number[]>();
+  const idxByUniqueId = new Map<string, number[]>();
   const idxByNormName = new Map<string, number[]>();
   const idxByNormWbs = new Map<string, number[]>();
 
@@ -237,6 +199,13 @@ export function buildHistoryTracks(
         addToIndex(idxByGuid, task.guid, trackIdx);
       }
       if (task.guid) track.lastGuid = task.guid;
+
+      const uid = task.unique_id.trim();
+      if (uid && !track.knownUniqueIds.has(uid)) {
+        track.knownUniqueIds.add(uid);
+        addToIndex(idxByUniqueId, uid, trackIdx);
+      }
+      if (uid) track.lastUniqueId = uid;
 
       const lk = logicalKeyArr[taskIdx];
       if (lk && lk !== track.lastLogicalKey) {
@@ -281,14 +250,27 @@ export function buildHistoryTracks(
         const cands = idxByLogicalKey.get(lk);
         if (!cands) continue;
         const g = tasks[taskIdx].guid;
+        const uid = tasks[taskIdx].unique_id.trim();
         let chosen = -1;
-        // Prefer matching GUID if duplicates exist
+        // Prefer matching GUID, then matching Unique ID if duplicates exist
         if (g) {
           for (const tIdx of cands) {
             if (
               !matchedTracks.has(tIdx) &&
               tracks[tIdx].lastLogicalKey === lk &&
               tracks[tIdx].lastGuid === g
+            ) {
+              chosen = tIdx;
+              break;
+            }
+          }
+        }
+        if (chosen === -1 && uid) {
+          for (const tIdx of cands) {
+            if (
+              !matchedTracks.has(tIdx) &&
+              tracks[tIdx].lastLogicalKey === lk &&
+              tracks[tIdx].lastUniqueId === uid
             ) {
               chosen = tIdx;
               break;
@@ -309,13 +291,14 @@ export function buildHistoryTracks(
       }
     } else {
       // SMART MODE (O(N) hash-indexed)
-      // Pass 1: Exact logical key (WBS + Name), preferring matching GUID on ties
+      // Pass 1: Exact logical key (WBS + Name), preferring GUID then Unique ID on ties
       for (let taskIdx = 0; taskIdx < tasks.length; taskIdx++) {
         const lk = logicalKeyArr[taskIdx];
         if (!lk) continue;
         const cands = idxByLogicalKey.get(lk);
         if (!cands) continue;
         const g = tasks[taskIdx].guid;
+        const uid = tasks[taskIdx].unique_id.trim();
         let chosen = -1;
         if (g) {
           for (const tIdx of cands) {
@@ -323,6 +306,18 @@ export function buildHistoryTracks(
               !matchedTracks.has(tIdx) &&
               tracks[tIdx].lastLogicalKey === lk &&
               tracks[tIdx].lastGuid === g
+            ) {
+              chosen = tIdx;
+              break;
+            }
+          }
+        }
+        if (chosen === -1 && uid) {
+          for (const tIdx of cands) {
+            if (
+              !matchedTracks.has(tIdx) &&
+              tracks[tIdx].lastLogicalKey === lk &&
+              tracks[tIdx].lastUniqueId === uid
             ) {
               chosen = tIdx;
               break;
@@ -357,13 +352,14 @@ export function buildHistoryTracks(
         }
       }
 
-      // Pass 3: O(1)-indexed contextual match (same normName + close dates OR same normWbs + similar name)
+      // Pass 3: O(1)-indexed contextual match (same normName + close dates OR same normWbs + similar name, with Unique ID as supporting context)
       const candPairs: { trackIdx: number; taskIdx: number; score: number }[] = [];
       for (let taskIdx = 0; taskIdx < tasks.length; taskIdx++) {
         if (matchedTasks.has(taskIdx)) continue;
         const task = tasks[taskIdx];
         const normWbs = normWbsArr[taskIdx];
         const normName = normNameArr[taskIdx];
+        const uid = task.unique_id.trim();
         if (!normName) continue;
         const summaryFlag = parseBooleanFlag(task.is_summary);
         const startCal = getDate(task.start).calDay;
@@ -384,6 +380,14 @@ export function buildHistoryTracks(
             }
           }
         }
+        if (uid) {
+          const sameUidTracks = idxByUniqueId.get(uid);
+          if (sameUidTracks) {
+            for (const tIdx of sameUidTracks) {
+              if (!matchedTracks.has(tIdx)) candidateTrackIds.add(tIdx);
+            }
+          }
+        }
 
         for (const trackIdx of candidateTrackIds) {
           const tr = tracks[trackIdx];
@@ -397,6 +401,7 @@ export function buildHistoryTracks(
           }
 
           const sameWbs = normWbs !== '' && normWbs === tr.lastNormWbs;
+          const sameUniqueId = uid !== '' && tr.lastUniqueId === uid;
           const sDiff =
             startCal !== null && tr.lastStartCalDay !== null
               ? Math.abs(startCal - tr.lastStartCalDay)
@@ -408,12 +413,30 @@ export function buildHistoryTracks(
           const closeDates =
             (sDiff !== null && sDiff <= 14) || (fDiff !== null && fDiff <= 14);
 
-          if (normName === tr.lastNormName && closeDates) {
-            candPairs.push({ trackIdx, taskIdx, score: 0.9 });
+          if (normName === tr.lastNormName && (closeDates || sameUniqueId)) {
+            candPairs.push({
+              trackIdx,
+              taskIdx,
+              score: 0.9 + (sameUniqueId ? 0.1 : 0) + (closeDates ? 0.05 : 0),
+            });
           } else if (sameWbs) {
             const nameSim = computeNameSimilarity(tr.lastNormName, normName);
-            if (nameSim >= 0.6) {
-              candPairs.push({ trackIdx, taskIdx, score: 0.6 + 0.35 * nameSim });
+            if (nameSim >= 0.55 || (sameUniqueId && nameSim >= 0.45)) {
+              candPairs.push({
+                trackIdx,
+                taskIdx,
+                score: 0.6 + 0.35 * nameSim + (sameUniqueId ? 0.12 : 0),
+              });
+            }
+          } else if (sameUniqueId) {
+            // Unique ID supports matching ONLY when task name also matches well (never standalone)
+            const nameSim = computeNameSimilarity(tr.lastNormName, normName);
+            if (nameSim >= 0.55) {
+              candPairs.push({
+                trackIdx,
+                taskIdx,
+                score: 0.55 + 0.35 * nameSim + (closeDates ? 0.1 : 0),
+              });
             }
           }
         }
@@ -437,14 +460,19 @@ export function buildHistoryTracks(
       const lk = logicalKeyArr[taskIdx];
       const nw = normWbsArr[taskIdx];
       const nn = normNameArr[taskIdx];
+      const uid = task.unique_id.trim();
       const guidSet = new Set<string>();
       if (task.guid) guidSet.add(task.guid);
+      const uniqueIdSet = new Set<string>();
+      if (uid) uniqueIdSet.add(uid);
 
       const newIdx = tracks.length;
       tracks.push({
         trackKey: `trk-${snapIdx}-${taskIdx}-${task.guid || lk || 'row'}`,
         knownGuids: guidSet,
         lastGuid: task.guid,
+        knownUniqueIds: uniqueIdSet,
+        lastUniqueId: uid,
         lastLogicalKey: lk,
         lastNormWbs: nw,
         lastNormName: nn,
@@ -455,6 +483,7 @@ export function buildHistoryTracks(
       });
 
       if (task.guid) addToIndex(idxByGuid, task.guid, newIdx);
+      if (uid) addToIndex(idxByUniqueId, uid, newIdx);
       if (lk) addToIndex(idxByLogicalKey, lk, newIdx);
       if (nw) addToIndex(idxByNormWbs, nw, newIdx);
       if (nn) addToIndex(idxByNormName, nn, newIdx);
@@ -469,6 +498,7 @@ export function buildHistoryTracks(
     let previousDurationDays: number | null = null;
     let previousPercentNum: number | null = null;
     let guidChangesCount = 0;
+    let uniqueIdChangesCount = 0;
     let appearances = 0;
 
     let latestWbs = '';
@@ -493,6 +523,8 @@ export function buildHistoryTracks(
           previousTask,
           guidChangedFromPrev: false,
           prevGuid: null,
+          uniqueIdChangedFromPrev: false,
+          prevUniqueId: null,
           isFirstAppearance: false,
           changedFields: [],
           nameChanged: false,
@@ -535,6 +567,16 @@ export function buildHistoryTracks(
       );
       if (guidChangedFromPrev) {
         guidChangesCount++;
+      }
+
+      const uniqueIdChangedFromPrev = Boolean(
+        previousTask &&
+          previousTask.unique_id &&
+          task.unique_id &&
+          previousTask.unique_id.trim() !== task.unique_id.trim()
+      );
+      if (uniqueIdChangedFromPrev) {
+        uniqueIdChangesCount++;
       }
 
       const changedFields: HistoryTrackedField[] = [];
@@ -599,6 +641,8 @@ export function buildHistoryTracks(
         previousTask,
         guidChangedFromPrev,
         prevGuid: previousTask?.guid ?? null,
+        uniqueIdChangedFromPrev,
+        prevUniqueId: previousTask?.unique_id ?? null,
         isFirstAppearance,
         changedFields,
         nameChanged,
@@ -661,6 +705,7 @@ export function buildHistoryTracks(
       isMilestone,
       appearances,
       guidChangesCount,
+      uniqueIdChangesCount,
       entries,
       overallStartDeltaDays,
       overallFinishDeltaDays,

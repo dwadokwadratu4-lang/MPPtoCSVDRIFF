@@ -1,4 +1,4 @@
-import { ComparisonSummary, ParsedScheduleFile, TaskDiffRow } from '../types/schedule';
+import { CompareMatchMode, ComparisonSummary, ParsedScheduleFile, TaskDiffRow } from '../types/schedule';
 import { parseScheduleCsvBuffer } from './csvParser';
 import { buildHistoryTracks, HistoryMatchMode, TaskHistoryTrack } from './historyTracks';
 import { compareSchedules } from './scheduleDiff';
@@ -124,11 +124,12 @@ export async function parseFilesInWorker(
 
 export async function compareSchedulesInWorker(
   fileA: ParsedScheduleFile,
-  fileB: ParsedScheduleFile
+  fileB: ParsedScheduleFile,
+  matchMode: CompareMatchMode = 'smart'
 ): Promise<{ rows: TaskDiffRow[]; summary: ComparisonSummary }> {
   const worker = getWorker();
   if (!worker) {
-    return compareSchedules(fileA, fileB);
+    return compareSchedules(fileA, fileB, matchMode);
   }
 
   const requestId = nextRequestId++;
@@ -143,6 +144,7 @@ export async function compareSchedulesInWorker(
       requestId,
       fileA,
       fileB,
+      matchMode,
     });
   });
 }

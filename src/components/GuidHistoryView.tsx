@@ -20,6 +20,7 @@ import {
   matchesWbsSubtree,
   TaskHistoryTrack,
 } from '../utils/historyTracks';
+import { buildReportBaseFilename, extractWbsBranchOptions } from '../utils/scheduleDiff';
 import { buildHistoryTracksInWorker } from '../utils/workerClient';
 import { downloadBasMacroFile } from '../utils/vbaExportBas';
 import { TaskTrendGanttCard } from './TaskTrendGanttCard';
@@ -120,18 +121,10 @@ export const GuidHistoryView: React.FC<GuidHistoryViewProps> = ({
       });
   }, [sortedSnapshots, matchMode]);
 
-  // Summary WBS candidates for quick subtree picker
+  // All WBS branches across all loaded CSV revisions, sorted numerically without truncation
   const summaryWbsOptions = useMemo(() => {
-    const seen = new Set<string>();
-    const opts: { wbs: string; name: string }[] = [];
-    for (const t of tracks) {
-      if (t.isSummary && t.latestWbs && !seen.has(t.latestWbs)) {
-        seen.add(t.latestWbs);
-        opts.push({ wbs: t.latestWbs, name: t.latestName });
-      }
-    }
-    return opts;
-  }, [tracks]);
+    return extractWbsBranchOptions(sortedSnapshots);
+  }, [sortedSnapshots]);
 
   // Sync incoming selectedGuid prop (e.g. from DetailDrawer) to matching track
   useEffect(() => {
@@ -284,6 +277,22 @@ export const GuidHistoryView: React.FC<GuidHistoryViewProps> = ({
   };
 
   const handlePrint = () => {
+    const firstSnap = sortedSnapshots[0];
+    const lastSnap = sortedSnapshots[sortedSnapshots.length - 1] ?? firstSnap;
+    const prevTitle = document.title;
+    document.title = buildReportBaseFilename(firstSnap, lastSnap);
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const restore = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      document.title = prevTitle;
+      window.removeEventListener('afterprint', restore);
+    };
+    window.addEventListener('afterprint', restore);
+    timer = setTimeout(restore, 30000);
     window.print();
   };
 
@@ -586,12 +595,13 @@ export const GuidHistoryView: React.FC<GuidHistoryViewProps> = ({
                         : ''
                     }
                     onChange={(e) => setWbsSubtreePrefix(e.target.value)}
-                    className="max-w-[160px] px-2.5 py-2 text-xs rounded-lg border border-slate-200 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    className="max-w-[200px] px-2.5 py-2 text-xs rounded-lg border border-slate-200 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                   >
-                    <option value="">Gałąź WBS…</option>
-                    {summaryWbsOptions.slice(0, 200).map((opt) => (
+                    <option value="">Gałąź WBS ({summaryWbsOptions.length})…</option>
+                    {summaryWbsOptions.map((opt) => (
                       <option key={opt.wbs} value={opt.wbs}>
-                        {opt.wbs} · {opt.name.slice(0, 28)}
+                        {opt.wbs}
+                        {opt.name ? ` · ${opt.name.slice(0, 40)}` : ''}
                       </option>
                     ))}
                   </select>

@@ -1,4 +1,4 @@
-import { ComparisonSummary, ParsedScheduleFile, TaskDiffRow } from '../types/schedule';
+import { CompareMatchMode, ComparisonSummary, ParsedScheduleFile, TaskDiffRow } from '../types/schedule';
 import { parseScheduleCsvBuffer } from '../utils/csvParser';
 import { buildHistoryTracks, HistoryMatchMode, TaskHistoryTrack } from '../utils/historyTracks';
 import { compareSchedules } from '../utils/scheduleDiff';
@@ -20,6 +20,7 @@ export type WorkerRequest =
       requestId: number;
       fileA: ParsedScheduleFile;
       fileB: ParsedScheduleFile;
+      matchMode: CompareMatchMode;
     }
   | {
       type: 'BUILD_HISTORY';
@@ -100,7 +101,7 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
     }
 
     if (msg.type === 'COMPARE') {
-      const res = compareSchedules(msg.fileA, msg.fileB);
+      const res = compareSchedules(msg.fileA, msg.fileB, msg.matchMode);
       self.postMessage({
         type: 'COMPARE_RESULT',
         requestId: msg.requestId,

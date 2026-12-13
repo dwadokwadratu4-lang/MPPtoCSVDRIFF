@@ -150,7 +150,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-slate-950/40 backdrop-blur-[1px]"
+      className="no-print fixed inset-0 z-50 flex justify-end bg-slate-950/40 backdrop-blur-[1px]"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -183,40 +183,65 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
               {row.matchNote}
             </div>
 
-            {/* GUID A / GUID B display */}
-            <div className="mt-2 space-y-1.5">
-              {row.guidChanged && row.guidA && row.guidB ? (
-                <>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 w-16">
-                      Stary (A):
-                    </span>
-                    <code className="text-xs font-mono text-slate-500 line-through bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded">
-                      {row.guidA}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={() => handleCopyGuid(row.guidA!, 'A')}
-                      className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 cursor-pointer"
-                    >
-                      {copiedKey === 'A' ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                    </button>
+            {/* GUID & Unique ID side-by-side display */}
+            <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {/* GUID box */}
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-800/40 px-2.5 py-2 space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                  <span>GUID</span>
+                  {row.guidChanged && (
+                    <span className="text-indigo-700 dark:text-indigo-300">Zmieniony</span>
+                  )}
+                </div>
+                {row.guidChanged && row.guidA && row.guidB ? (
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] text-slate-500 w-4">A:</span>
+                      <code className="text-[11px] font-mono text-slate-500 line-through break-all">
+                        {row.guidA}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyGuid(row.guidA!, 'A')}
+                        className="text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer shrink-0"
+                        title="Kopiuj GUID A"
+                      >
+                        {copiedKey === 'A' ? (
+                          <Check className="w-3 h-3 text-emerald-600" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] text-indigo-600 dark:text-indigo-300 w-4">B:</span>
+                      <code className="text-[11px] font-mono text-indigo-800 dark:text-indigo-200 font-semibold break-all">
+                        {row.guidB}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyGuid(row.guidB!, 'B')}
+                        className="text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer shrink-0"
+                        title="Kopiuj GUID B"
+                      >
+                        {copiedKey === 'B' ? (
+                          <Check className="w-3 h-3 text-emerald-600" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[11px] font-medium text-indigo-700 dark:text-indigo-300 w-16">
-                      Nowy (B):
-                    </span>
-                    <code className="text-xs font-mono text-indigo-800 dark:text-indigo-200 bg-indigo-50 dark:bg-indigo-950/50 px-2 py-0.5 rounded">
-                      {row.guidB}
+                ) : (
+                  <div className="flex items-center justify-between gap-2">
+                    <code className="text-[11px] font-mono text-slate-700 dark:text-slate-200 break-all">
+                      {row.guid}
                     </code>
                     <button
                       type="button"
-                      onClick={() => handleCopyGuid(row.guidB!, 'B')}
-                      className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 cursor-pointer"
+                      onClick={() => handleCopyGuid(row.guid, 'B')}
+                      className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 cursor-pointer shrink-0"
+                      title="Kopiuj GUID"
                     >
                       {copiedKey === 'B' ? (
                         <Check className="w-3.5 h-3.5 text-emerald-600" />
@@ -225,34 +250,36 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                       )}
                     </button>
                   </div>
-                </>
-              ) : (
-                <div className="flex flex-wrap items-center gap-2">
-                  <code className="text-xs font-mono text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded">
-                    {row.guid}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={() => handleCopyGuid(row.guid, 'B')}
-                    className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 cursor-pointer"
-                    title="Kopiuj GUID"
-                  >
-                    {copiedKey === 'B' ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
-                        <span className="text-emerald-600 dark:text-emerald-400">
-                          Skopiowano
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>Kopiuj</span>
-                      </>
-                    )}
-                  </button>
+                )}
+              </div>
+
+              {/* Unique ID box */}
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-800/40 px-2.5 py-2 space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                  <span>Unique ID</span>
+                  {row.uniqueIdChanged && (
+                    <span className="text-indigo-700 dark:text-indigo-300">Zmieniony</span>
+                  )}
                 </div>
-              )}
+                {row.uniqueIdChanged ? (
+                  <div className="space-y-1 font-mono text-[11px]">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-sans text-[10px] text-slate-500 w-4">A:</span>
+                      <span className="text-slate-500 line-through">{row.uniqueIdA || '—'}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-sans text-[10px] text-indigo-600 dark:text-indigo-300 w-4">B:</span>
+                      <span className="text-indigo-800 dark:text-indigo-200 font-semibold">
+                        {row.uniqueIdB || '—'}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="font-mono text-xs text-slate-700 dark:text-slate-200">
+                    {row.displayUniqueId || '—'}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
@@ -310,6 +337,17 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                   {row.finishDeltaDays !== null ? formatDeltaDays(row.finishDeltaDays) : '—'}
                 </span>
               </div>
+              <div>
+                <span className="text-slate-500 dark:text-slate-400">Czas trwania: </span>
+                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                  {row.durationA && row.durationB && row.durationA !== row.durationB
+                    ? `${row.durationA} → ${row.durationB}`
+                    : row.durationB || row.durationA || '—'}
+                  {row.durationDeltaDays !== null && row.durationDeltaDays !== 0
+                    ? ` (${formatDeltaDays(row.durationDeltaDays)})`
+                    : ''}
+                </span>
+              </div>
             </div>
 
             <button
@@ -318,7 +356,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer"
             >
               <History className="w-3.5 h-3.5" />
-              <span>Historia tego GUID</span>
+              <span>Historia tego zadania</span>
             </button>
           </div>
 
@@ -366,10 +404,12 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                       MONITORED_SET.has(col) &&
                       row.changedFields.includes(col as MonitoredFieldKey);
                     const isGuidRowChanged = col === 'guid' && row.guidChanged;
+                    const isUniqueIdRowChanged = col === 'unique_id' && row.uniqueIdChanged;
                     const isAnyDiff =
                       row.status === 'CHANGED' || row.status === 'GUID_ONLY'
                         ? isMonitoredChanged ||
                           isGuidRowChanged ||
+                          isUniqueIdRowChanged ||
                           (!MONITORED_SET.has(col) && valA !== valB)
                         : false;
 
@@ -379,7 +419,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                         className={
                           isMonitoredChanged
                             ? 'bg-amber-50/70 dark:bg-amber-950/25'
-                            : isGuidRowChanged
+                            : isGuidRowChanged || isUniqueIdRowChanged
                               ? 'bg-indigo-50/70 dark:bg-indigo-950/30'
                               : isAnyDiff
                                 ? 'bg-slate-50/60 dark:bg-slate-800/30'
@@ -405,7 +445,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                           className={`px-3 py-2 align-top font-mono break-all ${
                             isMonitoredChanged
                               ? 'font-semibold text-amber-800 dark:text-amber-300'
-                              : isGuidRowChanged
+                              : isGuidRowChanged || isUniqueIdRowChanged
                                 ? 'font-semibold text-indigo-800 dark:text-indigo-300'
                                 : 'text-slate-700 dark:text-slate-300'
                           }`}

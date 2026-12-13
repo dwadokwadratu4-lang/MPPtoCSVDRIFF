@@ -113,6 +113,8 @@ export interface ParsedScheduleFile {
 
 export type DiffStatus = 'CHANGED' | 'GUID_ONLY' | 'ADDED' | 'REMOVED' | 'UNCHANGED';
 
+export type CompareMatchMode = 'smart' | 'guid';
+
 export type MatchMethod = 'EXACT_GUID' | 'LOGICAL_KEY' | 'CONTEXTUAL' | 'NONE';
 
 export interface TaskDiffRow {
@@ -121,6 +123,9 @@ export interface TaskDiffRow {
   guidA: string | null;
   guidB: string | null;
   guidChanged: boolean;
+  uniqueIdA: string | null;
+  uniqueIdB: string | null;
+  uniqueIdChanged: boolean;
   matchMethod: MatchMethod;
   matchNote: string;
   status: DiffStatus;
@@ -130,6 +135,9 @@ export interface TaskDiffRow {
   displayWbs: string;
   displayName: string;
   displayUniqueId: string;
+  durationA: string;
+  durationB: string;
+  durationDeltaDays: number | null;
   startDeltaDays: number | null;
   finishDeltaDays: number | null;
   isSummary: boolean;
@@ -148,6 +156,7 @@ export interface ComparisonSummary {
   unchanged: number;
   matchedCount: number;
   totalGuidChanges: number;
+  uniqueIdChanges: number;
   guidChangePercent: number;
   isMassGuidChange: boolean;
   criticalInB: number;

@@ -83,7 +83,9 @@ export const TaskTrendGanttCard: React.FC<TaskTrendGanttCardProps> = ({
               </>
             )}
             <span aria-hidden="true">·</span>
-            <span className="font-mono">{track.latestGuid || 'brak GUID'}</span>
+            <span className="font-mono">GUID: {track.latestGuid || 'brak'}</span>
+            <span aria-hidden="true">|</span>
+            <span className="font-mono">Unique ID: {track.latestUniqueId || 'brak'}</span>
             {track.isSummary && (
               <>
                 <span aria-hidden="true">·</span>
@@ -162,6 +164,12 @@ export const TaskTrendGanttCard: React.FC<TaskTrendGanttCardProps> = ({
             </span>
           )}
 
+          {track.uniqueIdChangesCount > 0 && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-900/70 dark:bg-indigo-950/40 dark:text-indigo-300 text-[11px] font-medium">
+              <span>Zmiany Unique ID: {track.uniqueIdChangesCount}</span>
+            </span>
+          )}
+
           <button
             type="button"
             onClick={() => setShowDetails((v) => !v)}
@@ -187,7 +195,7 @@ export const TaskTrendGanttCard: React.FC<TaskTrendGanttCardProps> = ({
         <div className="min-w-[920px] print:min-w-0 print:w-full">
           {/* Column Headers + Time Axis */}
           <div className="grid grid-cols-12 border-b border-slate-200 dark:border-slate-800 print:border-slate-200 bg-slate-50/40 dark:bg-slate-800/20 text-[11px] font-semibold text-slate-500 dark:text-slate-400 print:text-slate-600">
-            <div className="col-span-3 px-3 py-2">Rewizja i GUID</div>
+            <div className="col-span-3 px-3 py-2">Rewizja, GUID i Unique ID</div>
             <div className="col-span-5 px-3 py-2 border-l border-slate-100 dark:border-slate-800 print:border-slate-200">
               {bounds ? (
                 <div className="flex items-center justify-between font-mono tabular-nums text-[10px]">
@@ -292,12 +300,19 @@ export const TaskTrendGanttCard: React.FC<TaskTrendGanttCardProps> = ({
                       >
                         {snapshot.sourceFileName}
                       </div>
-                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5">
                         <span
-                          className="font-mono text-[10px] text-slate-400 dark:text-slate-500 truncate max-w-[140px]"
+                          className="font-mono text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-[115px]"
                           title={task.guid}
                         >
-                          {task.guid ? `${task.guid.slice(0, 13)}…` : 'brak GUID'}
+                          GUID: {task.guid ? `${task.guid.slice(0, 8)}…` : '—'}
+                        </span>
+                        <span className="text-[10px] text-slate-300 dark:text-slate-600">|</span>
+                        <span
+                          className="font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums"
+                          title={`Unique ID: ${task.unique_id}`}
+                        >
+                          UID: {task.unique_id || '—'}
                         </span>
                         {entry.guidChangedFromPrev && (
                           <span
@@ -305,6 +320,14 @@ export const TaskTrendGanttCard: React.FC<TaskTrendGanttCardProps> = ({
                             title={`Poprzedni GUID: ${entry.prevGuid} → Nowy GUID: ${task.guid}`}
                           >
                             Zmiana GUID
+                          </span>
+                        )}
+                        {entry.uniqueIdChangedFromPrev && (
+                          <span
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 print:border-indigo-400 print:bg-indigo-50 print:text-indigo-800 text-[10px] font-semibold"
+                            title={`Poprzedni Unique ID: ${entry.prevUniqueId} → Nowy Unique ID: ${task.unique_id}`}
+                          >
+                            Zmiana UID
                           </span>
                         )}
                       </div>

@@ -1,4 +1,5 @@
 import {
+  CompareMatchMode,
   ComparisonSummary,
   DiffStatus,
   FIELD_LABELS,
@@ -173,6 +174,65 @@ export function diffCalendarDays(dateStrA: string, dateStrB: string): number | n
   return Math.round((utcB - utcA) / 86400000);
 }
 
+export function computeDurationInfoFromParsed(
+  startMs: number | null,
+  startCalDay: number | null,
+  finishMs: number | null,
+  finishCalDay: number | null,
+  isMilestone: boolean
+): { durationHours: number | null; durationDaysApprox: number | null; label: string } {
+  if (startMs === null || finishMs === null) {
+    return {
+      durationHours: null,
+      durationDaysApprox: null,
+      label: isMilestone ? '0 d (kamień milowy)' : '—',
+    };
+  }
+
+  const diffMs = Math.max(0, finishMs - startMs);
+  if (diffMs === 0 || isMilestone) {
+    return {
+      durationHours: 0,
+      durationDaysApprox: 0,
+      label: isMilestone ? '0 d (kamień milowy)' : '0 h',
+    };
+  }
+
+  const totalHours = Math.round((diffMs / 3600000) * 10) / 10;
+  const calDays =
+    startCalDay !== null && finishCalDay !== null ? finishCalDay - startCalDay : null;
+  const inclusiveDays =
+    calDays !== null && calDays >= 0 ? calDays + 1 : Math.max(1, Math.ceil(totalHours / 24));
+
+  if (totalHours < 24) {
+    return {
+      durationHours: totalHours,
+      durationDaysApprox: inclusiveDays,
+      label: `${totalHours} godz.`,
+    };
+  }
+
+  return {
+    durationHours: totalHours,
+    durationDaysApprox: inclusiveDays,
+    label: `${inclusiveDays} d kal.`,
+  };
+}
+
+export function computeTaskDurationInfo(
+  startStr: string,
+  finishStr: string,
+  isMilestone: boolean
+): { durationHours: number | null; durationDaysApprox: number | null; label: string } {
+  const s = parseScheduleDateParts(startStr);
+  const f = parseScheduleDateParts(finishStr);
+  const sMs = s ? new Date(s.year, s.month, s.day, s.hour, s.minute, s.second).getTime() : null;
+  const fMs = f ? new Date(f.year, f.month, f.day, f.hour, f.minute, f.second).getTime() : null;
+  const sDay = s ? Math.round(Date.UTC(s.year, s.month, s.day) / 86400000) : null;
+  const fDay = f ? Math.round(Date.UTC(f.year, f.month, f.day) / 86400000) : null;
+  return computeDurationInfoFromParsed(sMs, sDay, fMs, fDay, isMilestone);
+}
+
 export function parseBooleanFlag(raw: string): boolean | null {
   const v = raw.trim().toLowerCase();
   if (!v) return null;
@@ -196,6 +256,80 @@ export function normalizeLogicalText(raw: string): string {
     .replace(/\s+/g, ' ')
     .trim()
     .toLocaleLowerCase('pl');
+}
+
+export function matchesWbsSubtree(taskWbs: string, prefix: string): boolean {
+  const cleanPrefix = prefix.trim().toLocaleLowerCase('pl');
+  if (!cleanPrefix) return true;
+  const cleanWbs = taskWbs.trim().toLocaleLowerCase('pl');
+  if (!cleanWbs) return false;
+  return cleanWbs === cleanPrefix || cleanWbs.startsWith(`${cleanPrefix}.`);
+}
+
+export interface WbsBranchOption {
+  wbs: string;
+  name: string;
+}
+
+export function extractWbsBranchOptions(
+  files: (ParsedScheduleFile | null | undefined)[]
+): WbsBranchOption[] {
+  const nodeMap = new Map<string, { wbs: string; name: string; isSummary: boolean }>();
+  const parentSet = new Set<string>();
+
+  for (const file of files) {
+    if (!file) continue;
+    for (const task of file.tasks) {
+      const wbs = task.wbs.trim();
+      if (!wbs) continue;
+
+      const isSummary = parseBooleanFlag(task.is_summary) === true;
+      const existing = nodeMap.get(wbs);
+      if (!existing) {
+        nodeMap.set(wbs, { wbs, name: task.name.trim(), isSummary });
+      } else {
+        if (!existing.isSummary && isSummary) {
+          existing.isSummary = true;
+          if (task.name.trim()) existing.name = task.name.trim();
+        } else if (existing.isSummary === isSummary && task.name.trim()) {
+          existing.name = task.name.trim();
+        }
+      }
+
+      // Register all ancestor prefixes (e.g. 1.5.3.1 -> 1.5.3, 1.5, 1)
+      let dotIdx = wbs.lastIndexOf('.');
+      while (dotIdx > 0) {
+        const prefix = wbs.slice(0, dotIdx).trim();
+        if (prefix) {
+          parentSet.add(prefix);
+        }
+        dotIdx = prefix.lastIndexOf('.');
+      }
+    }
+  }
+
+  const branchMap = new Map<string, WbsBranchOption>();
+  for (const [wbs, info] of nodeMap.entries()) {
+    if (info.isSummary || parentSet.has(wbs) || !wbs.includes('.')) {
+      branchMap.set(wbs, { wbs, name: info.name });
+    }
+  }
+
+  for (const prefix of parentSet) {
+    if (!branchMap.has(prefix)) {
+      const info = nodeMap.get(prefix);
+      branchMap.set(prefix, { wbs: prefix, name: info?.name ?? '' });
+    }
+  }
+
+  // Fallback for flat schedules without dots or is_summary flags
+  if (branchMap.size === 0) {
+    for (const [wbs, info] of nodeMap.entries()) {
+      branchMap.set(wbs, { wbs, name: info.name });
+    }
+  }
+
+  return Array.from(branchMap.values()).sort((a, b) => naturalCompareWbs(a.wbs, b.wbs));
 }
 
 export function normalizeFieldValue(field: MonitoredFieldKey, raw: string): string {
@@ -351,7 +485,8 @@ interface MatchedPair {
 
 export function compareSchedules(
   fileA: ParsedScheduleFile,
-  fileB: ParsedScheduleFile
+  fileB: ParsedScheduleFile,
+  matchMode: CompareMatchMode = 'smart'
 ): { rows: TaskDiffRow[]; summary: ComparisonSummary } {
   const tasksA = fileA.tasks;
   const tasksB = fileB.tasks;
@@ -365,292 +500,390 @@ export function compareSchedules(
   const matchedB = new Set<number>();
   const pairs: MatchedPair[] = [];
 
-  // PASS 1: Logical Key = normalized(WBS/WPP) + normalized(Name)
-  const bucketsA = new Map<string, number[]>();
-  for (let i = 0; i < tasksA.length; i++) {
-    if (!normNameA[i]) continue;
-    const key = `${normWbsA[i]}||${normNameA[i]}`;
-    const list = bucketsA.get(key);
-    if (list) list.push(i);
-    else bucketsA.set(key, [i]);
-  }
-
-  const bucketsB = new Map<string, number[]>();
-  for (let j = 0; j < tasksB.length; j++) {
-    if (!normNameB[j]) continue;
-    const key = `${normWbsB[j]}||${normNameB[j]}`;
-    const list = bucketsB.get(key);
-    if (list) list.push(j);
-    else bucketsB.set(key, [j]);
-  }
-
-  for (const [key, listB] of bucketsB.entries()) {
-    const listA = bucketsA.get(key);
-    if (!listA || listA.length === 0) continue;
-
-    // If unique 1-to-1 logical key match
-    if (listA.length === 1 && listB.length === 1) {
-      const idxA = listA[0];
-      const idxB = listB[0];
-      matchedA.add(idxA);
-      matchedB.add(idxB);
-      const guidSame =
-        tasksA[idxA].guid !== '' && tasksA[idxA].guid === tasksB[idxB].guid;
-      pairs.push({
-        idxA,
-        idxB,
-        method: guidSame ? 'EXACT_GUID' : 'LOGICAL_KEY',
-        note: guidSame
-          ? 'Zgodny klucz WPP + nazwa oraz GUID'
-          : 'Dopasowano po kluczu logicznym (WPP + nazwa)',
-      });
-      continue;
+  if (matchMode === 'guid') {
+    // STRICT GUID MODE: match strictly by non-empty GUID
+    const guidBucketsA = new Map<string, number[]>();
+    for (let i = 0; i < tasksA.length; i++) {
+      const g = tasksA[i].guid;
+      if (!g) continue;
+      const list = guidBucketsA.get(g);
+      if (list) list.push(i);
+      else guidBucketsA.set(g, [i]);
     }
 
-    // Multiple tasks with identical WPP + Name: pair by identical GUID first, then closest dates
-    const remainingA = [...listA];
-    const remainingB = [...listB];
+    for (let j = 0; j < tasksB.length; j++) {
+      const g = tasksB[j].guid;
+      if (!g) continue;
+      const cands = guidBucketsA.get(g);
+      if (!cands || cands.length === 0) continue;
 
-    for (let bi = remainingB.length - 1; bi >= 0; bi--) {
-      const idxB = remainingB[bi];
-      const gB = tasksB[idxB].guid;
-      if (!gB) continue;
-      const ai = remainingA.findIndex((idxA) => tasksA[idxA].guid === gB);
-      if (ai !== -1) {
-        const idxA = remainingA[ai];
+      let chosenPos = -1;
+      // Prefer exact logical key or unique_id if duplicate GUIDs exist
+      const uB = tasksB[j].unique_id.trim();
+      for (let p = 0; p < cands.length; p++) {
+        const idxA = cands[p];
+        if (matchedA.has(idxA)) continue;
+        if (normWbsA[idxA] === normWbsB[j] && normNameA[idxA] === normNameB[j]) {
+          chosenPos = p;
+          break;
+        }
+        if (chosenPos === -1 && uB && tasksA[idxA].unique_id.trim() === uB) {
+          chosenPos = p;
+        }
+      }
+      if (chosenPos === -1) {
+        chosenPos = cands.findIndex((idxA) => !matchedA.has(idxA));
+      }
+      if (chosenPos !== -1) {
+        const idxA = cands[chosenPos];
+        matchedA.add(idxA);
+        matchedB.add(j);
+        pairs.push({
+          idxA,
+          idxB: j,
+          method: 'EXACT_GUID',
+          note: 'Dopasowano ściśle po identyfikatorze GUID',
+        });
+      }
+    }
+  } else {
+    // SMART MODE: Logical Key + GUID + Contextual matching with Unique ID support
+    // PASS 1: Logical Key = normalized(WBS/WPP) + normalized(Name)
+    const bucketsA = new Map<string, number[]>();
+    for (let i = 0; i < tasksA.length; i++) {
+      if (!normNameA[i]) continue;
+      const key = `${normWbsA[i]}||${normNameA[i]}`;
+      const list = bucketsA.get(key);
+      if (list) list.push(i);
+      else bucketsA.set(key, [i]);
+    }
+
+    const bucketsB = new Map<string, number[]>();
+    for (let j = 0; j < tasksB.length; j++) {
+      if (!normNameB[j]) continue;
+      const key = `${normWbsB[j]}||${normNameB[j]}`;
+      const list = bucketsB.get(key);
+      if (list) list.push(j);
+      else bucketsB.set(key, [j]);
+    }
+
+    for (const [key, listB] of bucketsB.entries()) {
+      const listA = bucketsA.get(key);
+      if (!listA || listA.length === 0) continue;
+
+      if (listA.length === 1 && listB.length === 1) {
+        const idxA = listA[0];
+        const idxB = listB[0];
+        matchedA.add(idxA);
+        matchedB.add(idxB);
+        const guidSame =
+          tasksA[idxA].guid !== '' && tasksA[idxA].guid === tasksB[idxB].guid;
+        pairs.push({
+          idxA,
+          idxB,
+          method: guidSame ? 'EXACT_GUID' : 'LOGICAL_KEY',
+          note: guidSame
+            ? 'Zgodny klucz WPP + nazwa oraz GUID'
+            : 'Dopasowano po kluczu logicznym (WPP + nazwa)',
+        });
+        continue;
+      }
+
+      // Multiple tasks with identical WPP + Name:
+      // 1) identical GUID, 2) identical Unique ID (supporting tie-breaker), 3) closest dates
+      const remainingA = [...listA];
+      const remainingB = [...listB];
+
+      for (let bi = remainingB.length - 1; bi >= 0; bi--) {
+        const idxB = remainingB[bi];
+        const gB = tasksB[idxB].guid;
+        if (!gB) continue;
+        const ai = remainingA.findIndex((idxA) => tasksA[idxA].guid === gB);
+        if (ai !== -1) {
+          const idxA = remainingA[ai];
+          matchedA.add(idxA);
+          matchedB.add(idxB);
+          pairs.push({
+            idxA,
+            idxB,
+            method: 'EXACT_GUID',
+            note: 'Zgodny klucz WPP + nazwa oraz GUID',
+          });
+          remainingA.splice(ai, 1);
+          remainingB.splice(bi, 1);
+        }
+      }
+
+      for (let bi = remainingB.length - 1; bi >= 0; bi--) {
+        const idxB = remainingB[bi];
+        const uB = tasksB[idxB].unique_id.trim();
+        if (!uB) continue;
+        const ai = remainingA.findIndex((idxA) => tasksA[idxA].unique_id.trim() === uB);
+        if (ai !== -1) {
+          const idxA = remainingA[ai];
+          matchedA.add(idxA);
+          matchedB.add(idxB);
+          pairs.push({
+            idxA,
+            idxB,
+            method: 'LOGICAL_KEY',
+            note: 'Dopasowano po kluczu logicznym (WPP + nazwa) i Unique ID',
+          });
+          remainingA.splice(ai, 1);
+          remainingB.splice(bi, 1);
+        }
+      }
+
+      for (const idxB of remainingB) {
+        if (remainingA.length === 0) break;
+        let bestPos = 0;
+        let bestScore = -1;
+        for (let pos = 0; pos < remainingA.length; pos++) {
+          const idxA = remainingA[pos];
+          const score = computeDateProximityScore(tasksA[idxA], tasksB[idxB]);
+          if (score > bestScore) {
+            bestScore = score;
+            bestPos = pos;
+          }
+        }
+        const idxA = remainingA[bestPos];
+        remainingA.splice(bestPos, 1);
         matchedA.add(idxA);
         matchedB.add(idxB);
         pairs.push({
           idxA,
           idxB,
-          method: 'EXACT_GUID',
-          note: 'Zgodny klucz WPP + nazwa oraz GUID',
+          method: 'LOGICAL_KEY',
+          note: 'Dopasowano po kluczu logicznym (WPP + nazwa)',
         });
-        remainingA.splice(ai, 1);
-        remainingB.splice(bi, 1);
       }
     }
 
-    // Pair remaining duplicates by best date proximity & order
-    for (const idxB of remainingB) {
-      if (remainingA.length === 0) break;
-      let bestPos = 0;
-      let bestScore = -1;
-      for (let pos = 0; pos < remainingA.length; pos++) {
-        const idxA = remainingA[pos];
-        const score = computeDateProximityScore(tasksA[idxA], tasksB[idxB]);
-        if (score > bestScore) {
-          bestScore = score;
-          bestPos = pos;
+    // PASS 1.5: Exact GUID match when WPP or Name changed (while GUID remained intact)
+    const guidToIdxA = new Map<string, number>();
+    for (let i = 0; i < tasksA.length; i++) {
+      if (matchedA.has(i) || !tasksA[i].guid) continue;
+      if (!guidToIdxA.has(tasksA[i].guid)) {
+        guidToIdxA.set(tasksA[i].guid, i);
+      }
+    }
+
+    for (let j = 0; j < tasksB.length; j++) {
+      if (matchedB.has(j) || !tasksB[j].guid) continue;
+      const idxA = guidToIdxA.get(tasksB[j].guid);
+      if (idxA !== undefined && !matchedA.has(idxA)) {
+        matchedA.add(idxA);
+        matchedB.add(j);
+        guidToIdxA.delete(tasksB[j].guid);
+        pairs.push({
+          idxA,
+          idxB: j,
+          method: 'EXACT_GUID',
+          note: 'Zgodny GUID (zmodyfikowany kod WPP lub nazwa)',
+        });
+      }
+    }
+
+    // Precompute UTC calendar day numbers once for O(1) date proximity checks
+    const calDayCache = new Map<string, number | null>();
+    const getCalDay = (raw: string): number | null => {
+      if (!raw) return null;
+      if (calDayCache.has(raw)) return calDayCache.get(raw) ?? null;
+      const parts = parseScheduleDateParts(raw);
+      const val = parts ? Math.round(Date.UTC(parts.year, parts.month, parts.day) / 86400000) : null;
+      calDayCache.set(raw, val);
+      return val;
+    };
+
+    const fastDateScore = (a: ScheduleTask, b: ScheduleTask): number => {
+      const sA = getCalDay(a.start);
+      const sB = getCalDay(b.start);
+      const fA = getCalDay(a.finish);
+      const fB = getCalDay(b.finish);
+      const diffs: number[] = [];
+      if (sA !== null && sB !== null) diffs.push(Math.abs(sB - sA));
+      if (fA !== null && fB !== null) diffs.push(Math.abs(fB - fA));
+      if (diffs.length === 0) return 0.25;
+      const avgDiff = diffs.reduce((acc, v) => acc + v, 0) / diffs.length;
+      if (avgDiff <= 2) return 1.0;
+      if (avgDiff <= 7) return 0.85;
+      if (avgDiff <= 14) return 0.65;
+      if (avgDiff <= 30) return 0.4;
+      if (avgDiff <= 60) return 0.15;
+      return 0;
+    };
+
+    // PASS 2: Indexed Contextual Matching (with Unique ID as supporting context signal, never standalone)
+    interface CandidateMatch {
+      idxA: number;
+      idxB: number;
+      score: number;
+      note: string;
+    }
+
+    const unmatchedByNameA = new Map<string, number[]>();
+    const unmatchedByWbsA = new Map<string, number[]>();
+    const unmatchedByParentA = new Map<string, number[]>();
+    const unmatchedByUniqueIdA = new Map<string, number[]>();
+    const unmatchedIndicesA: number[] = [];
+
+    for (let i = 0; i < tasksA.length; i++) {
+      if (matchedA.has(i) || !normNameA[i]) continue;
+      unmatchedIndicesA.push(i);
+      const nList = unmatchedByNameA.get(normNameA[i]);
+      if (nList) nList.push(i);
+      else unmatchedByNameA.set(normNameA[i], [i]);
+
+      if (normWbsA[i]) {
+        const wList = unmatchedByWbsA.get(normWbsA[i]);
+        if (wList) wList.push(i);
+        else unmatchedByWbsA.set(normWbsA[i], [i]);
+
+        const pWbs = getWbsParent(normWbsA[i]);
+        if (pWbs) {
+          const pList = unmatchedByParentA.get(pWbs);
+          if (pList) pList.push(i);
+          else unmatchedByParentA.set(pWbs, [i]);
         }
       }
-      const idxA = remainingA[bestPos];
-      remainingA.splice(bestPos, 1);
-      matchedA.add(idxA);
-      matchedB.add(idxB);
+
+      const uid = tasksA[i].unique_id.trim();
+      if (uid) {
+        const uList = unmatchedByUniqueIdA.get(uid);
+        if (uList) uList.push(i);
+        else unmatchedByUniqueIdA.set(uid, [i]);
+      }
+    }
+
+    const candidates: CandidateMatch[] = [];
+    const seenCandPairs = new Set<string>();
+
+    for (let j = 0; j < tasksB.length; j++) {
+      if (matchedB.has(j) || !normNameB[j]) continue;
+      const taskB = tasksB[j];
+      const summaryB = parseBooleanFlag(taskB.is_summary);
+      const parentB = getWbsParent(normWbsB[j]);
+      const uidB = taskB.unique_id.trim();
+
+      const candAIndices = new Set<number>();
+      const sameNameList = unmatchedByNameA.get(normNameB[j]);
+      if (sameNameList) {
+        for (const idx of sameNameList) candAIndices.add(idx);
+      }
+      if (normWbsB[j]) {
+        const sameWbsList = unmatchedByWbsA.get(normWbsB[j]);
+        if (sameWbsList) {
+          for (const idx of sameWbsList) candAIndices.add(idx);
+        }
+      }
+      if (uidB) {
+        const sameUidList = unmatchedByUniqueIdA.get(uidB);
+        if (sameUidList) {
+          for (const idx of sameUidList) candAIndices.add(idx);
+        }
+      }
+      if (parentB) {
+        const sameParentList = unmatchedByParentA.get(parentB);
+        if (sameParentList && sameParentList.length <= 120) {
+          for (const idx of sameParentList) candAIndices.add(idx);
+        }
+      }
+      if (unmatchedIndicesA.length <= 120) {
+        for (const idx of unmatchedIndicesA) candAIndices.add(idx);
+      }
+
+      for (const i of candAIndices) {
+        const pairKey = `${i}:${j}`;
+        if (seenCandPairs.has(pairKey)) continue;
+        seenCandPairs.add(pairKey);
+
+        const taskA = tasksA[i];
+        const summaryA = parseBooleanFlag(taskA.is_summary);
+        const summaryPenalty =
+          summaryA !== null && summaryB !== null && summaryA !== summaryB ? -0.35 : 0.05;
+
+        const sameWbs = normWbsA[i] !== '' && normWbsA[i] === normWbsB[j];
+        const parentA = getWbsParent(normWbsA[i]);
+        const sameParent = parentA !== '' && parentA === parentB;
+        const sameUniqueId = uidB !== '' && taskA.unique_id.trim() === uidB;
+        const uniqueBoost = sameUniqueId ? 0.14 : 0;
+        const dateScore = fastDateScore(taskA, taskB);
+
+        // Case A: Exact same normalized name, WPP changed
+        if (normNameA[i] === normNameB[j]) {
+          const score =
+            0.55 + 0.3 * dateScore + (sameParent ? 0.15 : 0) + uniqueBoost + summaryPenalty;
+          if (score >= 0.62) {
+            candidates.push({
+              idxA: i,
+              idxB: j,
+              score,
+              note: sameUniqueId
+                ? 'Kontekst: ta sama nazwa + zgodny Unique ID'
+                : sameParent
+                  ? 'Kontekst: ta sama nazwa + wspólna gałąź WPP'
+                  : 'Kontekst: ta sama nazwa + zbliżone daty',
+            });
+          }
+          continue;
+        }
+
+        const nameSim = computeNameSimilarity(normNameA[i], normNameB[j]);
+
+        // Case B: Exact same WPP code, name slightly modified
+        if (sameWbs && nameSim >= 0.45) {
+          const score =
+            0.35 + 0.45 * nameSim + 0.2 * dateScore + uniqueBoost + summaryPenalty;
+          if (score >= 0.65) {
+            candidates.push({
+              idxA: i,
+              idxB: j,
+              score,
+              note: sameUniqueId
+                ? 'Kontekst: ten sam kod WPP + podobna nazwa + Unique ID'
+                : 'Kontekst: ten sam kod WPP + podobna nazwa',
+            });
+          }
+          continue;
+        }
+
+        // Case C: Both WPP and Name slightly modified (Unique ID only supports when nameSim >= 0.55)
+        if (
+          (nameSim >= 0.72 && (dateScore >= 0.65 || sameParent)) ||
+          (sameUniqueId && nameSim >= 0.55 && (dateScore >= 0.35 || sameParent || nameSim >= 0.65))
+        ) {
+          const score =
+            0.58 * nameSim +
+            0.22 * dateScore +
+            (sameParent ? 0.14 : 0) +
+            uniqueBoost +
+            summaryPenalty;
+          if (score >= 0.7) {
+            candidates.push({
+              idxA: i,
+              idxB: j,
+              score,
+              note: sameUniqueId
+                ? 'Kontekst: podobna nazwa + zgodny Unique ID'
+                : 'Kontekst: podobna nazwa + zbliżone daty / sąsiedztwo WPP',
+            });
+          }
+        }
+      }
+    }
+
+    candidates.sort((a, b) => b.score - a.score);
+    for (const cand of candidates) {
+      if (matchedA.has(cand.idxA) || matchedB.has(cand.idxB)) continue;
+      matchedA.add(cand.idxA);
+      matchedB.add(cand.idxB);
       pairs.push({
-        idxA,
-        idxB,
-        method: 'LOGICAL_KEY',
-        note: 'Dopasowano po kluczu logicznym (WPP + nazwa)',
+        idxA: cand.idxA,
+        idxB: cand.idxB,
+        method: 'CONTEXTUAL',
+        note: cand.note,
       });
     }
-  }
-
-  // PASS 1.5: Exact GUID match when WPP or Name changed (while GUID remained intact)
-  const guidToIdxA = new Map<string, number>();
-  for (let i = 0; i < tasksA.length; i++) {
-    if (matchedA.has(i) || !tasksA[i].guid) continue;
-    if (!guidToIdxA.has(tasksA[i].guid)) {
-      guidToIdxA.set(tasksA[i].guid, i);
-    }
-  }
-
-  for (let j = 0; j < tasksB.length; j++) {
-    if (matchedB.has(j) || !tasksB[j].guid) continue;
-    const idxA = guidToIdxA.get(tasksB[j].guid);
-    if (idxA !== undefined && !matchedA.has(idxA)) {
-      matchedA.add(idxA);
-      matchedB.add(j);
-      guidToIdxA.delete(tasksB[j].guid);
-      pairs.push({
-        idxA,
-        idxB: j,
-        method: 'EXACT_GUID',
-        note: 'Zgodny GUID (zmodyfikowany kod WPP lub nazwa)',
-      });
-    }
-  }
-
-  // Precompute UTC calendar day numbers once for O(1) date proximity checks
-  const calDayCache = new Map<string, number | null>();
-  const getCalDay = (raw: string): number | null => {
-    if (!raw) return null;
-    if (calDayCache.has(raw)) return calDayCache.get(raw) ?? null;
-    const parts = parseScheduleDateParts(raw);
-    const val = parts ? Math.round(Date.UTC(parts.year, parts.month, parts.day) / 86400000) : null;
-    calDayCache.set(raw, val);
-    return val;
-  };
-
-  const fastDateScore = (a: ScheduleTask, b: ScheduleTask): number => {
-    const sA = getCalDay(a.start);
-    const sB = getCalDay(b.start);
-    const fA = getCalDay(a.finish);
-    const fB = getCalDay(b.finish);
-    const diffs: number[] = [];
-    if (sA !== null && sB !== null) diffs.push(Math.abs(sB - sA));
-    if (fA !== null && fB !== null) diffs.push(Math.abs(fB - fA));
-    if (diffs.length === 0) return 0.25;
-    const avgDiff = diffs.reduce((acc, v) => acc + v, 0) / diffs.length;
-    if (avgDiff <= 2) return 1.0;
-    if (avgDiff <= 7) return 0.85;
-    if (avgDiff <= 14) return 0.65;
-    if (avgDiff <= 30) return 0.4;
-    if (avgDiff <= 60) return 0.15;
-    return 0;
-  };
-
-  // PASS 2: Indexed Contextual Matching for remaining unmatched tasks
-  interface CandidateMatch {
-    idxA: number;
-    idxB: number;
-    score: number;
-    note: string;
-  }
-
-  const unmatchedByNameA = new Map<string, number[]>();
-  const unmatchedByWbsA = new Map<string, number[]>();
-  const unmatchedByParentA = new Map<string, number[]>();
-  const unmatchedIndicesA: number[] = [];
-
-  for (let i = 0; i < tasksA.length; i++) {
-    if (matchedA.has(i) || !normNameA[i]) continue;
-    unmatchedIndicesA.push(i);
-    const nList = unmatchedByNameA.get(normNameA[i]);
-    if (nList) nList.push(i);
-    else unmatchedByNameA.set(normNameA[i], [i]);
-
-    if (normWbsA[i]) {
-      const wList = unmatchedByWbsA.get(normWbsA[i]);
-      if (wList) wList.push(i);
-      else unmatchedByWbsA.set(normWbsA[i], [i]);
-
-      const pWbs = getWbsParent(normWbsA[i]);
-      if (pWbs) {
-        const pList = unmatchedByParentA.get(pWbs);
-        if (pList) pList.push(i);
-        else unmatchedByParentA.set(pWbs, [i]);
-      }
-    }
-  }
-
-  const candidates: CandidateMatch[] = [];
-  const seenCandPairs = new Set<string>();
-
-  for (let j = 0; j < tasksB.length; j++) {
-    if (matchedB.has(j) || !normNameB[j]) continue;
-    const taskB = tasksB[j];
-    const summaryB = parseBooleanFlag(taskB.is_summary);
-    const parentB = getWbsParent(normWbsB[j]);
-
-    // Gather candidate A indices from O(1) buckets
-    const candAIndices = new Set<number>();
-    const sameNameList = unmatchedByNameA.get(normNameB[j]);
-    if (sameNameList) {
-      for (const idx of sameNameList) candAIndices.add(idx);
-    }
-    if (normWbsB[j]) {
-      const sameWbsList = unmatchedByWbsA.get(normWbsB[j]);
-      if (sameWbsList) {
-        for (const idx of sameWbsList) candAIndices.add(idx);
-      }
-    }
-    if (parentB) {
-      const sameParentList = unmatchedByParentA.get(parentB);
-      if (sameParentList && sameParentList.length <= 120) {
-        for (const idx of sameParentList) candAIndices.add(idx);
-      }
-    }
-    // If remaining unmatched pool is small, also consider general pool
-    if (unmatchedIndicesA.length <= 120) {
-      for (const idx of unmatchedIndicesA) candAIndices.add(idx);
-    }
-
-    for (const i of candAIndices) {
-      const pairKey = `${i}:${j}`;
-      if (seenCandPairs.has(pairKey)) continue;
-      seenCandPairs.add(pairKey);
-
-      const taskA = tasksA[i];
-      const summaryA = parseBooleanFlag(taskA.is_summary);
-      const summaryPenalty =
-        summaryA !== null && summaryB !== null && summaryA !== summaryB ? -0.35 : 0.05;
-
-      const sameWbs = normWbsA[i] !== '' && normWbsA[i] === normWbsB[j];
-      const parentA = getWbsParent(normWbsA[i]);
-      const sameParent = parentA !== '' && parentA === parentB;
-      const dateScore = fastDateScore(taskA, taskB);
-
-      // Case A: Exact same normalized name, WPP changed
-      if (normNameA[i] === normNameB[j]) {
-        const score = 0.55 + 0.3 * dateScore + (sameParent ? 0.15 : 0) + summaryPenalty;
-        if (score >= 0.62) {
-          candidates.push({
-            idxA: i,
-            idxB: j,
-            score,
-            note: sameParent
-              ? 'Kontekst: ta sama nazwa + wspólna gałąź WPP'
-              : 'Kontekst: ta sama nazwa + zbliżone daty',
-          });
-        }
-        continue;
-      }
-
-      const nameSim = computeNameSimilarity(normNameA[i], normNameB[j]);
-
-      // Case B: Exact same WPP code, name slightly modified
-      if (sameWbs && nameSim >= 0.45) {
-        const score = 0.35 + 0.45 * nameSim + 0.2 * dateScore + summaryPenalty;
-        if (score >= 0.65) {
-          candidates.push({
-            idxA: i,
-            idxB: j,
-            score,
-            note: 'Kontekst: ten sam kod WPP + podobna nazwa',
-          });
-        }
-        continue;
-      }
-
-      // Case C: Both WPP and Name slightly modified
-      if (nameSim >= 0.72 && (dateScore >= 0.65 || sameParent)) {
-        const score =
-          0.6 * nameSim + 0.25 * dateScore + (sameParent ? 0.15 : 0) + summaryPenalty;
-        if (score >= 0.72) {
-          candidates.push({
-            idxA: i,
-            idxB: j,
-            score,
-            note: 'Kontekst: podobna nazwa + zbliżone daty / sąsiedztwo WPP',
-          });
-        }
-      }
-    }
-  }
-
-  candidates.sort((a, b) => b.score - a.score);
-  for (const cand of candidates) {
-    if (matchedA.has(cand.idxA) || matchedB.has(cand.idxB)) continue;
-    matchedA.add(cand.idxA);
-    matchedB.add(cand.idxB);
-    pairs.push({
-      idxA: cand.idxA,
-      idxB: cand.idxB,
-      method: 'CONTEXTUAL',
-      note: cand.note,
-    });
   }
 
   // Build output rows
@@ -661,6 +894,7 @@ export function compareSchedules(
   let removed = 0;
   let unchanged = 0;
   let totalGuidChanges = 0;
+  let uniqueIdChanges = 0;
   let criticalInB = 0;
   let negativeSlackInB = 0;
 
@@ -677,6 +911,15 @@ export function compareSchedules(
     const guidB = taskB?.guid || null;
     const guidChanged = Boolean(taskA && taskB && taskA.guid !== taskB.guid);
 
+    const uniqueIdA = taskA?.unique_id || null;
+    const uniqueIdB = taskB?.unique_id || null;
+    const uniqueIdChanged = Boolean(
+      taskA &&
+        taskB &&
+        (taskA.unique_id || taskB.unique_id) &&
+        taskA.unique_id !== taskB.unique_id
+    );
+
     if (!taskA && taskB) {
       status = 'ADDED';
       added++;
@@ -684,9 +927,8 @@ export function compareSchedules(
       status = 'REMOVED';
       removed++;
     } else if (taskA && taskB) {
-      if (guidChanged) {
-        totalGuidChanges++;
-      }
+      if (guidChanged) totalGuidChanges++;
+      if (uniqueIdChanged) uniqueIdChanges++;
 
       for (const field of MONITORED_FIELDS) {
         if (!areFieldValuesEqual(field, taskA[field], taskB[field])) {
@@ -723,6 +965,30 @@ export function compareSchedules(
     const finishDeltaDays =
       taskA && taskB ? diffCalendarDays(taskA.finish, taskB.finish) : null;
 
+    const durAInfo = taskA
+      ? computeTaskDurationInfo(
+          taskA.start,
+          taskA.finish,
+          parseBooleanFlag(taskA.is_milestone) === true
+        )
+      : null;
+    const durBInfo = taskB
+      ? computeTaskDurationInfo(
+          taskB.start,
+          taskB.finish,
+          parseBooleanFlag(taskB.is_milestone) === true
+        )
+      : null;
+    const durationA = durAInfo ? durAInfo.label : '';
+    const durationB = durBInfo ? durBInfo.label : '';
+    const durationDeltaDays =
+      durAInfo?.durationDaysApprox !== null &&
+      durAInfo?.durationDaysApprox !== undefined &&
+      durBInfo?.durationDaysApprox !== null &&
+      durBInfo?.durationDaysApprox !== undefined
+        ? durBInfo.durationDaysApprox - durAInfo.durationDaysApprox
+        : null;
+
     const hasDateShift =
       changedFields.includes('start') || changedFields.includes('finish');
 
@@ -732,6 +998,9 @@ export function compareSchedules(
       guidA,
       guidB,
       guidChanged,
+      uniqueIdA,
+      uniqueIdB,
+      uniqueIdChanged,
       matchMethod: method,
       matchNote: note,
       status,
@@ -741,6 +1010,9 @@ export function compareSchedules(
       displayWbs: taskB?.wbs || taskA?.wbs || '',
       displayName: taskB?.name || taskA?.name || '',
       displayUniqueId: taskB?.unique_id || taskA?.unique_id || '',
+      durationA,
+      durationB,
+      durationDeltaDays,
       startDeltaDays,
       finishDeltaDays,
       isSummary,
@@ -811,6 +1083,7 @@ export function compareSchedules(
       unchanged,
       matchedCount,
       totalGuidChanges,
+      uniqueIdChanges,
       guidChangePercent,
       isMassGuidChange,
       criticalInB,
@@ -839,6 +1112,42 @@ export function formatDeltaDays(delta: number | null): string {
   return `${delta > 0 ? '+' : ''}${delta} d`;
 }
 
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+export function formatFileDateYYYYMMDD(
+  file: ParsedScheduleFile | null | undefined,
+  fallbackNow = new Date()
+): string {
+  if (file) {
+    const parts = parseScheduleDateParts(file.sourceFileModified);
+    if (parts) {
+      return `${parts.year}${pad2(parts.month + 1)}${pad2(parts.day)}`;
+    }
+    if (file.sourceFileModifiedMs > 0) {
+      const d = new Date(file.sourceFileModifiedMs);
+      if (!Number.isNaN(d.getTime())) {
+        return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`;
+      }
+    }
+  }
+  return `${fallbackNow.getFullYear()}${pad2(fallbackNow.getMonth() + 1)}${pad2(fallbackNow.getDate())}`;
+}
+
+export function buildReportBaseFilename(
+  fileA: ParsedScheduleFile | null | undefined,
+  fileB: ParsedScheduleFile | null | undefined,
+  now = new Date()
+): string {
+  const nowStamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}${pad2(
+    now.getHours()
+  )}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`;
+  const dateA = formatFileDateYYYYMMDD(fileA, now);
+  const dateB = formatFileDateYYYYMMDD(fileB, now);
+  return `${nowStamp}_RAPORT_A${dateA}_B${dateB}`;
+}
+
 export function exportDiffsToCsv(
   rows: TaskDiffRow[],
   filename = 'porownanie_harmonogramow.csv'
@@ -849,6 +1158,9 @@ export function exportDiffsToCsv(
     'guid_changed',
     'guid_a',
     'guid_b',
+    'unique_id_changed',
+    'unique_id_a',
+    'unique_id_b',
     'wbs_a',
     'wbs_b',
     'name_a',
@@ -859,6 +1171,9 @@ export function exportDiffsToCsv(
     'finish_a',
     'finish_b',
     'finish_delta_days',
+    'duration_a',
+    'duration_b',
+    'duration_delta_days',
     'percent_complete_a',
     'percent_complete_b',
     'critical_a',
@@ -885,6 +1200,9 @@ export function exportDiffsToCsv(
       row.guidChanged ? 'Tak' : 'Nie',
       row.guidA ?? '',
       row.guidB ?? '',
+      row.uniqueIdChanged ? 'Tak' : 'Nie',
+      row.uniqueIdA ?? '',
+      row.uniqueIdB ?? '',
       row.taskA?.wbs ?? '',
       row.taskB?.wbs ?? '',
       row.taskA?.name ?? '',
@@ -895,6 +1213,9 @@ export function exportDiffsToCsv(
       row.taskA?.finish ?? '',
       row.taskB?.finish ?? '',
       row.finishDeltaDays !== null ? String(row.finishDeltaDays) : '',
+      row.durationA,
+      row.durationB,
+      row.durationDeltaDays !== null ? String(row.durationDeltaDays) : '',
       row.taskA?.percent_complete ?? '',
       row.taskB?.percent_complete ?? '',
       row.taskA?.critical ?? '',
